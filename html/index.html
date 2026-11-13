@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>rsg-inventory</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Roboto+Condensed:wght@400;600;700&family=Roboto:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app" class="hidden">
+        <div class="layout">
+            <!-- Player -->
+            <section class="panel" id="panel-player">
+                <header class="panel-head">
+                    <div class="head-copy">
+                        <div class="title" id="player-label" data-l="ui_satchel">Satchel</div>
+                        <div class="subtitle" data-l="ui_belongings">Your belongings</div>
+                    </div>
+                    <div class="head-weight">
+                        <span class="ico ico-weight"></span>
+                        <span><span id="player-weight">0.0</span> / <span id="player-max">0.0</span> <span data-l="ui_kg">kg</span></span>
+                    </div>
+                    <button class="close-btn" data-action="close" data-l-title="ui_close" title="Close">
+                        <span class="ico ico-close"></span>
+                    </button>
+                </header>
+                <div class="weight"><div class="bar"><div class="fill stat-good" id="player-bar"></div></div></div>
+                <div class="divider"><span></span></div>
+                <div class="filters" id="filter-player"></div>
+                <div class="grid" id="grid-player" data-inv="player"></div>
+            </section>
+
+            <!-- Selected item / actions -->
+            <section class="controls" id="info">
+                <div class="item-ribbon" id="info-title">—</div>
+                <div class="item-preview"><img id="info-img" alt=""></div>
+                <div class="info-desc" id="info-desc" data-l="ui_inspect">Hover over an item to inspect it.</div>
+                <div class="orn"><span></span></div>
+                <div class="info-meta" id="info-meta"></div>
+                <div class="orn"><span></span></div>
+                <label class="amount-label" data-l="ui_amount">Amount</label>
+                <div class="amount-row">
+                    <button type="button" class="step-btn" id="amount-minus"><span class="ico ico-chevron-left"></span></button>
+                    <input type="number" min="0" id="amount" value="0" class="amount-input" data-l-title="ui_amount_tip" title="0 = whole stack">
+                    <button type="button" class="step-btn" id="amount-plus"><span class="ico ico-chevron-right"></span></button>
+                </div>
+                <div class="drop-zone action-use" data-zone="use">
+                    <span class="ico ico-use"></span><span data-l="ui_use">Use</span>
+                </div>
+                <div class="drop-zone action-give" data-zone="give">
+                    <span class="ico ico-give"></span><span data-l="ui_give">Give</span>
+                </div>
+                <div class="hint">
+                    <span class="ico ico-info"></span>
+                    <span data-l="ui_hint">Drag to move · Shift-drag: half · Ctrl-click: quick move · Right-click: options · Double-click: use</span>
+                </div>
+            </section>
+
+            <!-- Other (stash / ground / shop) -->
+            <section class="panel" id="panel-other">
+                <header class="panel-head">
+                    <div class="head-copy">
+                        <div class="title" id="other-label" data-l="ui_ground">Ground</div>
+                        <div class="subtitle" id="other-sub" data-l="ui_drop_here">Drop items here</div>
+                    </div>
+                    <div class="head-weight">
+                        <span class="ico ico-weight"></span>
+                        <span><span id="other-weight">0.0</span> / <span id="other-max">0.0</span> <span data-l="ui_kg">kg</span></span>
+                    </div>
+                </header>
+                <div class="head-actions" id="other-actions"></div>
+                <div class="weight"><div class="bar"><div class="fill stat-good" id="other-bar"></div></div></div>
+                <div class="divider"><span></span></div>
+                <div class="filters" id="filter-other"></div>
+                <div class="grid" id="grid-other" data-inv="other"></div>
+            </section>
+        </div>
+    </div>
+
+    <div id="hotbar" class="hotbar hidden"></div>
+    <!-- legacy item box container: item feedback is shown by bln_notify now -->
+    <div id="itembox-container"></div>
+    <div id="ghost" class="ghost hidden"></div>
+
+    <!-- right-click menu -->
+    <div id="ctx" class="ctx hidden">
+        <div class="ctx-title" id="ctx-title"></div>
+        <ul class="ctx-list" id="ctx-list"></ul>
+    </div>
+
+    <!-- amount prompt -->
+    <div id="amount-modal" class="modal-wrap hidden">
+        <div class="modal">
+            <div class="modal-title" id="amount-modal-title"></div>
+            <div class="orn"><span></span></div>
+            <input type="number" min="1" id="amount-modal-input" class="amount-input">
+            <div class="modal-max" id="amount-modal-max"></div>
+            <div class="modal-actions">
+                <button class="wood-btn muted" data-modal="cancel" data-l="ui_cancel">Cancel</button>
+                <button class="wood-btn" data-modal="confirm" data-l="ui_confirm">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

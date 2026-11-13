@@ -1,0 +1,420 @@
+local RSGCore = exports['rsg-core']:GetCoreObject()
+
+local isOpen     = false
+local loggedIn   = LocalPlayer.state.isLoggedIn or false
+local Drops      = {}   -- [id] = { coords = vector3, obj = entity|nil }
+
+--------------------------------------------------------------------------------
+-- NUI helpers
+--------------------------------------------------------------------------------
+local function Send(action, data)
+    SendNUIMessage({ action = action, data = data })
+end
+
+local function PlayerItems()
+    local pd = RSGCore.Functions.GetPlayerData()
+    return pd and pd.items or {}
+end
+
+local function HotbarItems()
+    local out = {}
+    for slot, it in pairs(PlayerItems()) do
+        slot = tonumber(slot)
+        if slot and slot <= Config.HotbarSlots then it.slot = slot out[#out + 1] = it end
+    end
+    return out
+end
+
+local labelKeys = {
+    'ui_satchel', 'ui_belongings', 'ui_ground', 'ui_drop_here', 'ui_storage', 'ui_shop_hint', 'ui_searching',
+    'ui_amount', 'ui_use', 'ui_give', 'ui_hint', 'ui_inspect', 'ui_weight', 'ui_price', 'ui_sells_for',
+    'ui_all', 'ui_misc', 'ui_no_matches',
+    'ui_drop', 'ui_split', 'ui_take', 'ui_move_to', 'ui_buy', 'ui_sell', 'ui_copy_serial',
+    'ui_one', 'ui_half', 'ui_all_amount', 'ui_enter_amount', 'ui_max', 'ui_cancel', 'ui_confirm',
+    'ui_kg', 'ui_close', 'ui_amount_tip', 'info_serie', 'info_quality',
+}
+local labels
+local function UiLabels()
+    if not labels then
+        labels = {}
+        for _, k in ipairs(labelKeys) do labels[k] = locale(k) end
+    end
+    return labels
+end
+
+--------------------------------------------------------------------------------
+-- Notifications (bln_notify)
+--------------------------------------------------------------------------------
+-- Every inventory message, client side and server side, passes this one gate.
+-- The fingerprint is the visible text, so the same toast fired by two different
+-- code paths (server Notify + ItemBox, a repeated API call, ...) is suppressed
+-- without hiding a different message about the same item.
+local recentNotifications = {}
+
+local function SendInventoryNotification(title, description, notifyType, duration)
+    if not Config.Notifications or not description or description == '' then return end
+
+    local now = GetGameTimer()
+    local window = tonumber(Config.NotificationDedupeWindow) or 1200
+    local fingerprint = table.concat({ tostring(title or ''), tostring(description), tostring(notifyType or 'INFO') }, '\31')
+
+    local last = recentNotifications[fingerprint]
+    if last and now >= last and (now - last) < window then return end
+    recentNotifications[fingerprint] = now
+
+    -- keep the cache small and drop expired entries
+    for key, stamp in pairs(recentNotifications) do
+        if now < stamp or (now - stamp) >= window * 3 then recentNotifications[key] = nil end
+    end
+
+    TriggerEvent('bln_notify:send', {
+        title = title or locale('inventory'),
+        description = description,
+        placement = Config.NotifyPlacement or 'middle-right',
+        duration = tonumber(duration) or Config.NotifyDuration or 4000,
+    }, notifyType or 'INFO')
+end
+
+local function Notify(key, kind, ...)
+    local notifyType = (kind == 'success' and 'SUCCESS') or (kind == 'inform' and 'INFO') or 'ERROR'
+    SendInventoryNotification(locale('inventory'), locale(key, ...), notifyType, Config.NotifyDuration or 4000)
+end
+
+-- server -> client messages are gated here too, so a message can not be shown twice
+RegisterNetEvent('rsg-inventory:client:notify', function(data)
+    if type(data) ~= 'table' then return end
+    SendInventoryNotification(data.title, data.description, data.type, data.duration)
+end)
+
+local function LoadModel(model, timeout)
+    if not IsModelInCdimage(model) then return false end
+    RequestModel(model)
+    local deadline = GetGameTimer() + (timeout or 5000)
+    while not HasModelLoaded(model) do
+        if GetGameTimer() > deadline then return false end
+        Wait(10)
+    end
+    return true
+end
+
+local function LoadAnimDict(dict, timeout)
+    if not DoesAnimDictExist(dict) then return false end
+    RequestAnimDict(dict)
+    local deadline = GetGameTimer() + (timeout or 5000)
+    while not HasAnimDictLoaded(dict) do
+        if GetGameTimer() > deadline then return false end
+        Wait(10)
+    end
+    return true
+end
+
+local function Close()
+    if not isOpen then return end
+    isOpen = false
+    SetNuiFocusKeepInput(false)
+    SetNuiFocus(false, false)
+    Send('close')
+    TriggerServerEvent('rsg-inventory:server:close')
+end
+
+local function CanUse()
+    local pd = RSGCore.Functions.GetPlayerData()
+    local meta = pd and pd.metadata or {}
+    if meta.isdead or meta.ishandcuffed or meta.inlaststand then return false end
+    local ped = PlayerPedId()
+    if IsEntityDead(ped) or IsPedDeadOrDying(ped, true) or GetEntityHealth(ped) <= 0 then return false end
+    return true
+end
+
+local function CanOpen()
+    return loggedIn and not isOpen and not IsNuiFocused() and not IsPauseMenuActive() and CanUse()
+end
+
+local function NearestDrop()
+    local pc = GetEntityCoords(PlayerPedId())
+    local best, bestDist
+    for id, d in pairs(Drops) do
+        local dist = #(pc - d.coords)
+        if dist <= Config.Drop.OpenDistance and (not bestDist or dist < bestDist) then
+            best, bestDist = id, dist
+        end
+    end
+    return best
+end
+
+local function OpenInventory()
+    if not CanOpen() then return end
+    TriggerServerEvent('rsg-inventory:server:open', NearestDrop())
+end
+
+--------------------------------------------------------------------------------
+-- Server -> client
+--------------------------------------------------------------------------------
+RegisterNetEvent('rsg-inventory:client:open', function(player, other)
+    isOpen = true
+    SetNuiFocus(true, true)
+    -- Keep game input alive only so we can whitelist push-to-talk (everything else is disabled in the loop below)
+    if Config.AllowPushToTalkWhileOpen then
+        SetNuiFocusKeepInput(true)
+    end
+    Send('open', { player = player, other = other, imagePath = Config.ImagePath, hotbarSlots = Config.HotbarSlots, labels = UiLabels(), categoryLabels = Config.CategoryLabels })
+end)
+
+RegisterNetEvent('rsg-inventory:client:refresh', function(player, other)
+    if isOpen then
+        Send('refresh', { player = player, other = other })
+    end
+end)
+
+RegisterNetEvent('rsg-inventory:client:close', Close)
+
+-- a weapon left the inventory: holster it if it is in the player's hands
+RegisterNetEvent('rsg-inventory:client:checkWeapon', function(weaponName)
+    local ped, hash = PlayerPedId(), joaat(weaponName)
+    local _, current = GetCurrentPedWeapon(ped, true, 0, true)
+    if current == hash then
+        RemoveWeaponFromPed(ped, hash, true, 0)
+        TriggerEvent('rsg-weapons:client:UseWeapon', { name = weaponName }, false)
+    end
+end)
+
+-- Item feedback is routed through bln_notify. The legacy NUI item box and the
+-- rsg-core toast are intentionally not used, so one action shows one toast.
+local itemNotifyStyle = {
+    add    = { key = 'item_received', type = 'SUCCESS' },
+    remove = { key = 'item_removed',  type = 'ERROR' },
+    use    = { key = 'item_used',     type = 'SUCCESS' },
+}
+
+-- Using an item removes it first, so the server sends 'remove' and then 'use'.
+-- The 'remove' toast is held back for a moment and dropped when the 'use' toast
+-- arrives, which keeps a used item from being announced twice.
+local pendingRemove = {}
+
+local function ShowItemToast(item, kind, amount)
+    local style = itemNotifyStyle[kind]
+    if not style then return end
+
+    local label = item.label or item.name or locale('inventory')
+    local description = (kind == 'use') and locale(style.key, label)
+        or locale(style.key, amount or 1, label)
+
+    SendInventoryNotification(locale('inventory'), description, style.type, Config.ItemNotifyDuration or 3000)
+end
+
+-- Items that bring their own feedback (ammo boxes from rsg-ammo) are left out of the
+-- generic "Removed / Used" toast so using one only shows the result.
+local function ignoreItemToast(name)
+    local list = Config.ItemNotificationIgnore
+    if type(list) ~= 'table' or type(name) ~= 'string' then return false end
+    for i = 1, #list do
+        local prefix = list[i]
+        if type(prefix) == 'string' and prefix ~= '' and name:sub(1, #prefix) == prefix then return true end
+    end
+    return false
+end
+
+RegisterNetEvent('rsg-inventory:client:ItemBox', function(item, kind, amount)
+    if not Config.Notifications or Config.ItemNotifications == false or not item or not item.name then return end
+    if (kind == 'remove' or kind == 'use') and ignoreItemToast(item.name) then return end
+
+    if kind == 'remove' then
+        local token = {}
+        pendingRemove[item.name] = token
+        SetTimeout(300, function()
+            if pendingRemove[item.name] ~= token then return end -- a 'use' toast replaced it
+            pendingRemove[item.name] = nil
+            ShowItemToast(item, 'remove', amount)
+        end)
+        return
+    end
+
+    if kind == 'use' then pendingRemove[item.name] = nil end
+
+    ShowItemToast(item, kind, amount)
+end)
+
+RegisterNetEvent('rsg-inventory:client:giveAnim', function()
+    local dict, anim = 'mech_inventory@item@fallbacks@tonic_potent@offhand', 'use_quick'
+    if not LoadAnimDict(dict) then return end
+    TaskPlayAnim(PlayerPedId(), dict, anim, 8.0, -8.0, 1500, 31, 0, false, false, false)
+    RemoveAnimDict(dict)
+end)
+
+--------------------------------------------------------------------------------
+-- Drops (local props)
+--------------------------------------------------------------------------------
+local function DeleteDropObj(d)
+    if d.obj and DoesEntityExist(d.obj) then DeleteObject(d.obj) end
+    d.obj = nil
+end
+
+RegisterNetEvent('rsg-inventory:client:addDrop', function(id, coords)
+    Drops[id] = { coords = vector3(coords.x, coords.y, coords.z) }
+end)
+
+RegisterNetEvent('rsg-inventory:client:removeDrop', function(id)
+    if Drops[id] then DeleteDropObj(Drops[id]) end
+    Drops[id] = nil
+end)
+
+CreateThread(function()
+    while true do
+        Wait(1000)
+        local pc = GetEntityCoords(PlayerPedId())
+        for _, d in pairs(Drops) do
+            local near = #(pc - d.coords) < Config.Drop.RenderDistance
+            if near and not d.obj and LoadModel(Config.Drop.Prop) then
+                d.obj = CreateObject(Config.Drop.Prop, d.coords.x, d.coords.y, d.coords.z - 1.0, false, false, false)
+                PlaceObjectOnGroundProperly(d.obj)
+                FreezeEntityPosition(d.obj, true)
+                SetEntityCollision(d.obj, false, false)
+                SetModelAsNoLongerNeeded(Config.Drop.Prop)
+            elseif not near and d.obj then
+                DeleteDropObj(d)
+            end
+        end
+    end
+end)
+
+--------------------------------------------------------------------------------
+-- NUI callbacks
+--------------------------------------------------------------------------------
+RegisterNUICallback('close', function(_, cb) Close() cb('ok') end)
+
+RegisterNUICallback('move', function(data, cb)
+    TriggerServerEvent('rsg-inventory:server:move', data)
+    cb('ok')
+end)
+
+-- stash header button (registered by the script that opened the stash)
+RegisterNUICallback('action', function(data, cb)
+    if type(data.id) == 'string' then TriggerServerEvent('rsg-inventory:server:stashAction', data.id) end
+    cb('ok')
+end)
+
+RegisterNUICallback('use', function(data, cb)
+    TriggerServerEvent('rsg-inventory:server:useItem', data.slot)
+    cb('ok')
+end)
+
+RegisterNUICallback('drop', function(data, cb)
+    TriggerServerEvent('rsg-inventory:server:drop', data.slot, data.amount)
+    cb('ok')
+end)
+
+RegisterNUICallback('give', function(data, cb)
+    local player, dist = RSGCore.Functions.GetClosestPlayer()
+    if not player or player == -1 or dist < 0 or dist > Config.GiveDistance then
+        if Config.Notifications then Notify('no_player') end
+        return cb('ok')
+    end
+    TriggerServerEvent('rsg-inventory:server:give', GetPlayerServerId(player), data.slot, data.amount)
+    cb('ok')
+end)
+
+--------------------------------------------------------------------------------
+-- Input
+--------------------------------------------------------------------------------
+local lastHotbar = 0
+CreateThread(function()
+    while true do
+        if loggedIn and not isOpen then
+            Wait(0)
+            DisableControlAction(0, Config.Keys.Open, true)
+            if IsDisabledControlJustReleased(0, Config.Keys.Open) then
+                OpenInventory()
+            end
+            if IsControlJustReleased(0, Config.Keys.Hotbar) then
+                Send('hotbar', { items = HotbarItems(), imagePath = Config.ImagePath })
+            end
+            for i, key in ipairs(Config.Keys.Slots) do
+                if i > Config.HotbarSlots then break end
+                DisableControlAction(0, key, true) -- stop 1-5 also quick-selecting weapons
+                if IsDisabledControlJustReleased(0, key) and not IsNuiFocused() and GetGameTimer() - lastHotbar > Config.UseCooldown then
+                    lastHotbar = GetGameTimer()
+                    if (PlayerItems()[i] or PlayerItems()[tostring(i)]) and CanUse() then
+                        TriggerServerEvent('rsg-inventory:server:useItem', i)
+                    end
+                end
+            end
+        elseif isOpen then
+            Wait(0)
+            if not CanUse() then
+                Close()
+            elseif Config.AllowPushToTalkWhileOpen then
+                -- Block movement / combat / look, but re-enable only push-to-talk controls
+                DisableAllControlActions(0)
+                DisableAllControlActions(1)
+                DisableAllControlActions(2)
+                local list = Config.PushToTalkControls
+                if list then
+                    for i = 1, #list do
+                        local control = list[i]
+                        EnableControlAction(0, control, true)
+                        EnableControlAction(1, control, true)
+                        EnableControlAction(2, control, true)
+                    end
+                end
+            else
+                Wait(250)
+            end
+        else
+            Wait(250)
+        end
+    end
+end)
+
+--------------------------------------------------------------------------------
+-- Lifecycle
+--------------------------------------------------------------------------------
+local function Init()
+    loggedIn = true
+    local list = RSGCore.Functions.AwaitCallback('rsg-inventory:server:getDrops', 10000) or {}
+    for id, coords in pairs(list) do
+        Drops[id] = { coords = vector3(coords.x, coords.y, coords.z) }
+    end
+end
+
+RegisterNetEvent('RSGCore:Client:OnPlayerLoaded', Init)
+RegisterNetEvent('RSGCore:Client:OnPlayerUnload', function()
+    Close()
+    loggedIn = false
+end)
+
+AddEventHandler('onResourceStart', function(res)
+    if res == GetCurrentResourceName() and LocalPlayer.state.isLoggedIn then Init() end
+end)
+
+AddEventHandler('onResourceStop', function(res)
+    if res ~= GetCurrentResourceName() then return end
+    SetNuiFocusKeepInput(false)
+    SetNuiFocus(false, false)
+    for _, d in pairs(Drops) do DeleteDropObj(d) end
+end)
+
+--------------------------------------------------------------------------------
+-- Client exports
+--------------------------------------------------------------------------------
+exports('HasItem', function(items, amount)
+    amount = tonumber(amount) or 1
+    local inv, counts = PlayerItems(), {}
+    for _, it in pairs(inv) do counts[it.name] = (counts[it.name] or 0) + it.amount end
+    if type(items) == 'string' then return (counts[items:lower()] or 0) >= amount end
+    if type(items) ~= 'table' then return false end
+    for k, v in pairs(items) do
+        local name, need = k, v
+        if type(k) == 'number' then name, need = v, amount end
+        if (counts[tostring(name):lower()] or 0) < need then return false end
+    end
+    return true
+end)
+
+exports('GetItemCount', function(name)
+    local n = 0
+    for _, it in pairs(PlayerItems()) do if it.name == name then n = n + it.amount end end
+    return n
+end)
+
+exports('CloseInventory', Close)
+exports('IsOpen', function() return isOpen end)
